@@ -1,0 +1,123 @@
+From 3482d80ce1296549705b068ed7d1e1b6e40471d4 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Sat, 26 Dec 2026 23:23:50 -0600
+Subject: [PATCH] mac80211: ath12k: fix a NULL ar in set_key when a restart
+ fails
+
+A second firmware crash during the restart from the first one restarted
+the whole access point: the vdev could not be created again, and the key
+of a client was installed through a pointer that is NULL then (B279).
+
+Applies after 0001-0189. PKG_RELEASE 77 -> 78. A private C-460 commit
+(0173) would now set r79.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+ package/kernel/mac80211/Makefile              |  2 +-
+ ...a-NULL-ar-in-set_key-when-a-restart-.patch | 81 +++++++++++++++++++
+ 2 files changed, 82 insertions(+), 1 deletion(-)
+ create mode 100644 package/kernel/mac80211/patches/ath12k/999-18-wifi-ath12k-fix-a-NULL-ar-in-set_key-when-a-restart-.patch
+
+diff --git a/package/kernel/mac80211/Makefile b/package/kernel/mac80211/Makefile
+index d002f1d766..d9ae388809 100644
+--- a/package/kernel/mac80211/Makefile
++++ b/package/kernel/mac80211/Makefile
+@@ -12,7 +12,7 @@ PKG_NAME:=mac80211
+ 
+ PKG_SOURCE_VERSION:=7.2
+ PKG_VERSION:=$(subst -,_,$(PKG_SOURCE_VERSION))
+-PKG_RELEASE:=77
++PKG_RELEASE:=78
+ PKG_LICENSE:=GPL-2.0-only
+ PKG_LICENSE_FILES:=COPYING
+ 
+diff --git a/package/kernel/mac80211/patches/ath12k/999-18-wifi-ath12k-fix-a-NULL-ar-in-set_key-when-a-restart-.patch b/package/kernel/mac80211/patches/ath12k/999-18-wifi-ath12k-fix-a-NULL-ar-in-set_key-when-a-restart-.patch
+new file mode 100644
+index 0000000000..3bb32593c7
+--- /dev/null
++++ b/package/kernel/mac80211/patches/ath12k/999-18-wifi-ath12k-fix-a-NULL-ar-in-set_key-when-a-restart-.patch
+@@ -0,0 +1,81 @@
++From f36407689f66fd40f98a02e32e748e3a66eec09d Mon Sep 17 00:00:00 2001
++From: Christopher Griffin <christophergriffin05@gmail.com>
++Date: Sat, 26 Dec 2026 23:23:50 -0600
++Subject: [PATCH] wifi: ath12k: fix a NULL ar in set_key when a restart fails
++
++When the firmware crashes a second time while mac80211 restarts the
++hardware after the first crash, ath12k_mac_vdev_create() fails with
++-ESHUTDOWN and sets arvif->ar to NULL. ath12k_mac_op_sta_state() warns
++about that, skips the link and returns 0, so mac80211 goes on and
++installs the keys of the stations again. For a pairwise key,
++ath12k_mac_op_set_key() passes arvif->ar on without a check:
++
++  Unable to handle kernel read from unreadable memory at virtual
++  address 0000000000000000
++  Workqueue: events_freezable ieee80211_restart_work [mac80211]
++  pc : ath12k_mac_op_set_key+0x58/0x328 [ath12k]
++  lr : drv_set_key+0x8c/0x120 [mac80211]
++  Call trace:
++   ath12k_mac_op_set_key
++   ieee80211_iter_keys_rcu
++   ieee80211_reenable_keys
++   ieee80211_reconfig
++   ieee80211_restart_work
++
++The commit below replaced a lookup of ar that had this check. The path
++for group keys still tests arvif->is_created.
++
++Refuse to set a pairwise key on a link that has no ar, and skip such a
++link of an MLO station. No key is lost: the restart that follows the
++second crash installs it again.
++
++Tested on an access point with an IPQ9574 and three QCN9274 (ath12k from
++backports 7.2), by crashing the firmware of the 5 GHz radio again within
++10 ms of the restart request, with one WPA2 client. Without this patch
++the one run that got there ended in the oops above. With it, 4 of 4 such
++runs went through the new check and the radio was back after the next
++restart, with the client in the 3 runs where that was read. MLO stations
++were not tested. On ath-next this is compile-tested only.
++
++The change and this message were written with Claude, an AI coding
++assistant.
++
++Tested-on: QCN9274 hw2.0 PCI WLAN.WBE.1.6-01243-QCAHKSWPL_SILICONZ-1
++
++Fixes: 25e18b9d6b4b ("wifi: ath12k: modify ath12k_mac_op_set_key() for MLO")
++---
++ drivers/net/wireless/ath/ath12k/mac.c | 11 +++++++++++
++ 1 file changed, 11 insertions(+)
++
++diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
++index f653c0f..4afebed 100644
++--- a/drivers/net/wireless/ath/ath12k/mac.c
+++++ b/drivers/net/wireless/ath/ath12k/mac.c
++@@ -6264,6 +6264,10 @@ int ath12k_mac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
++ 					 */
++ 					continue;
++ 
+++				/* no vdev, see below */
+++				if (!arvif->ar)
+++					continue;
+++
++ 				ret = ath12k_mac_set_key(arvif->ar, cmd, arvif,
++ 							 arsta, key);
++ 				if (ret)
++@@ -6278,6 +6282,13 @@ int ath12k_mac_op_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
++ 		if (WARN_ON(!arvif))
++ 			return -EINVAL;
++ 
+++		/* The vdev could not be created again: the firmware crashed
+++		 * once more during the restart. There is no peer to set a key
+++		 * for, and the next restart sets it.
+++		 */
+++		if (!arvif->ar)
+++			return cmd == SET_KEY ? -ENOLINK : 0;
+++
++ 		ret = ath12k_mac_set_key(arvif->ar, cmd, arvif, arsta, key);
++ 		if (ret)
++ 			return ret;
++-- 
++2.43.0
++
+-- 
+2.43.0
+
