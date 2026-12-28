@@ -1,0 +1,48 @@
+From 8cca45932ee229a65106dd1094391db6e79d38e5 Mon Sep 17 00:00:00 2001
+From: Vignesh Ganesan <github.contort615@passinbox.com>
+Date: Mon, 21 Dec 2026 22:57:21 +0530
+Subject: [PATCH] kernel: qualcommbe: load PPE and PCS drivers in preinit
+
+The qualcommbe Ethernet driver (qcom-ppe) and its PCS driver
+(pcs-qcom-ipq9574) are loaded from /etc/modules.d by /etc/init.d/boot,
+after preinit. Failsafe never gets that far, so it has no Ethernet
+interface and 192.168.1.1 never answers.
+
+Load both as boot modules so they are installed to /etc/modules-boot.d
+and available in preinit. Their dependencies (libphy, phylink) are
+already boot modules.
+
+Fixes: https://github.com/openwrt/openwrt/issues/27147
+Signed-off-by: Vignesh Ganesan <github.contort615@passinbox.com>
+Link: https://github.com/openwrt/openwrt/pull/27732
+Signed-off-by: Robert Marko <robimarko@gmail.com>
+[OpenWrt main 8cca45932e of 2026-12-21, newer than the pin. Fixes B281:
+no Ethernet in failsafe on the O-435 and the C-460. Needs 0191: a probe
+that hangs this early would stop failsafe too. Drop it when the pin has
+it.]
+---
+ package/kernel/linux/modules/netdevices.mk | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/package/kernel/linux/modules/netdevices.mk b/package/kernel/linux/modules/netdevices.mk
+index ba1f059e129b91..cc687eb4c4c80b 100644
+--- a/package/kernel/linux/modules/netdevices.mk
++++ b/package/kernel/linux/modules/netdevices.mk
+@@ -2172,7 +2172,7 @@ define KernelPackage/qcom-ppe
+   TITLE:=Qualcomm PPE ethernet controller
+   KCONFIG:= CONFIG_QCOM_PPE
+   FILES:=$(LINUX_DIR)/drivers/net/ethernet/qualcomm/ppe/qcom-ppe.ko
+-  AUTOLOAD:=$(call AutoProbe,qcom-ppe)
++  AUTOLOAD:=$(call AutoProbe,qcom-ppe,1)
+ endef
+ 
+ define KernelPackage/qcom-ppe/description
+@@ -2228,7 +2228,7 @@ define KernelPackage/pcs-qcom-ipq9574
+   DEPENDS:=@TARGET_qualcommbe +kmod-phylink
+   KCONFIG:=CONFIG_PCS_QCOM_IPQ9574
+   FILES:=$(LINUX_DIR)/drivers/net/pcs/pcs-qcom-ipq9574.ko
+-  AUTOLOAD:=$(call AutoProbe,pcs-qcom-ipq9574)
++  AUTOLOAD:=$(call AutoProbe,pcs-qcom-ipq9574,1)
+ endef
+ 
+ $(eval $(call KernelPackage,pcs-qcom-ipq9574))
