@@ -29,7 +29,13 @@ The card on pcie0 also advertises 5 and 6 GHz in its board data, and a
 2.4 GHz (ieee80211-freq-limit). The dual-MAC card has its OTP unset,
 so it needs qcom,split-phy.
 
-The MAC addresses are in 0:ART at 0x0 (lan1) and 0x6 (lan2).
+The MAC addresses are in 0:ART at 0x0 (lan1) and 0x6 (lan2). lan1's is
+the one on the label.
+
+The reset lines of the PHYs (GPIO 22 and 25) are held released with GPIO
+hogs: the kernel does not find a PHY that is in reset, and on the first
+boot from the eMMC, where U-Boot does not use the network, lan1's PHY was
+not found.
 
 Installation: the openwrt-arista installer (arista-field), from the
 vendor firmware 20.x or older. It keeps a backup of the NOR and both
@@ -45,7 +51,7 @@ Tested in RAM on one unit (2026-12-07 to 12-22, vendor U-Boot
 Assisted-by: Claude:claude-opus-5-5
 ---
  .../uboot-envtools/files/qualcommbe_ipq53xx   |  19 +
- .../qualcommbe/dts/ipq5332-arista-o-435.dts   | 482 ++++++++++++++++++
+ .../qualcommbe/dts/ipq5332-arista-o-435.dts   | 506 ++++++++++++++++++
  target/linux/qualcommbe/image/ipq53xx.mk      |  13 +
  .../ipq53xx/base-files/etc/board.d/01_leds    |  16 +
  .../ipq53xx/base-files/etc/board.d/02_network |  15 +
@@ -53,7 +59,7 @@ Assisted-by: Claude:claude-opus-5-5
  .../hotplug.d/ieee80211/12-arista-o-435-leds  |  28 +
  .../base-files/lib/upgrade/platform.sh        |  31 ++
  .../linux/qualcommbe/ipq53xx/config-default   |  14 +
- 9 files changed, 645 insertions(+)
+ 9 files changed, 669 insertions(+)
  create mode 100644 package/boot/uboot-tools/uboot-envtools/files/qualcommbe_ipq53xx
  create mode 100644 target/linux/qualcommbe/dts/ipq5332-arista-o-435.dts
  create mode 100755 target/linux/qualcommbe/ipq53xx/base-files/etc/board.d/01_leds
@@ -89,10 +95,10 @@ index 0000000000..0795bbbdce
 +exit 0
 diff --git a/target/linux/qualcommbe/dts/ipq5332-arista-o-435.dts b/target/linux/qualcommbe/dts/ipq5332-arista-o-435.dts
 new file mode 100644
-index 0000000000..f2440bfdb0
+index 0000000000..f92c3b2333
 --- /dev/null
 +++ b/target/linux/qualcommbe/dts/ipq5332-arista-o-435.dts
-@@ -0,0 +1,482 @@
+@@ -0,0 +1,506 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 +/*
 + * Arista O-435: outdoor Wi-Fi 7 access point, IPQ5332 with two QCN9224 cards
@@ -123,6 +129,7 @@ index 0000000000..f2440bfdb0
 +		serial0 = &blsp1_uart0;
 +		ethernet0 = &port1;
 +		ethernet1 = &port2;
++		label-mac-device = &port1;
 +		led-boot = &led_power_orange;
 +		led-failsafe = &led_power_orange;
 +		led-running = &led_power_green;
@@ -280,7 +287,12 @@ index 0000000000..f2440bfdb0
 +	clock-frequency = <24000000>;
 +};
 +
-+/* stock: two clause-45 PHYs, MDIO 3 (PPE port 1, lan1) and 7 (PPE port 2, lan2) */
++/*
++ * stock: two clause-45 PHYs, MDIO 3 (PPE port 1, lan1) and 7 (PPE port 2,
++ * lan2). Their reset lines are held released by the hogs in &tlmm: the
++ * kernel reads a PHY's ID before it handles the PHY's own reset-gpios, so a
++ * PHY still in reset would not be found.
++ */
 +&mdio {
 +	status = "okay";
 +	pinctrl-names = "default";
@@ -289,13 +301,11 @@ index 0000000000..f2440bfdb0
 +	phy3: ethernet-phy@3 {
 +		compatible = "ethernet-phy-ieee802.3-c45";
 +		reg = <3>;
-+		reset-gpios = <&tlmm 22 GPIO_ACTIVE_LOW>;
 +	};
 +
 +	phy7: ethernet-phy@7 {
 +		compatible = "ethernet-phy-ieee802.3-c45";
 +		reg = <7>;
-+		reset-gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
 +	};
 +};
 +
@@ -491,6 +501,26 @@ index 0000000000..f2440bfdb0
 +};
 +
 +&tlmm {
++	/*
++	 * GPIO 22 and 25 are the reset lines (active low) of the two PHYs. The
++	 * vendor firmware lists them for the bus without saying which PHY each
++	 * one resets. Every network boot found both PHYs; on the first boot from
++	 * the eMMC, where U-Boot does not use the network, lan1's was missing.
++	 */
++	phy_reset_22 {
++		gpio-hog;
++		gpios = <22 GPIO_ACTIVE_HIGH>;
++		output-high;
++		line-name = "phy-reset-22";
++	};
++
++	phy_reset_25 {
++		gpio-hog;
++		gpios = <25 GPIO_ACTIVE_HIGH>;
++		output-high;
++		line-name = "phy-reset-25";
++	};
++
 +	mdio1_pins: mdio1-state {
 +		mux_0 {
 +			pins = "gpio27";
