@@ -1,0 +1,106 @@
+From 0ca29c7d1ba67a3a0df5a81fe0d8cdf58ba4ce0b Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Wed, 30 Dec 2026 01:26:14 -0600
+Subject: [PATCH 195/195] mac80211: ath11k: do not register unchanged
+ regulatory rules again
+
+Julius Bairaktaris's fix for the second fault of our 0178 (B259): setting
+the country again after a firmware crash made ath11k register the same
+rules once more, cfg80211 reset every DFS channel to "usable", and about
+a minute later the AP on a DFS channel was stopped. Reproduced here
+2 of 2 on build 287 in Germany (DE, ch 36/160); not seen in the US.
+
+The inner patch is Julius's, refreshed against this tree, header and
+Signed-off-by unchanged. First published 2026-12-28:
+Link: https://lore.kernel.org/all/20261228-ath11k-country-dfs@bairaktaris.de/
+Link: https://github.com/openwrt/openwrt/pull/26161 (4a812c9)
+
+Tested 2026-12-29 on an Arista C-360 (IPQ8074), module swap on build
+287, with the previous patch: DE ch 36/160 4 of 4 asserts clean (DFS
+state stays available, AP stays up), US ch 52/80 3 asserts clean.
+
+Applies after 0001-0194. PKG_RELEASE 79 -> 80. A private C-460 commit
+(0173) would now set r81.
+
+Assisted-by: Claude:claude-mythos-5-2
+---
+ package/kernel/mac80211/Makefile              |  2 +-
+ ...ter-unchanged-regulatory-rules-again.patch | 53 +++++++++++++++++++
+ 2 files changed, 54 insertions(+), 1 deletion(-)
+ create mode 100755 package/kernel/mac80211/patches/ath11k/999-04-wifi-ath11k-do-not-register-unchanged-regulatory-rules-again.patch
+
+diff --git a/package/kernel/mac80211/Makefile b/package/kernel/mac80211/Makefile
+index d1b6df3..06321ab 100644
+--- a/package/kernel/mac80211/Makefile
++++ b/package/kernel/mac80211/Makefile
+@@ -12,7 +12,7 @@ PKG_NAME:=mac80211
+ 
+ PKG_SOURCE_VERSION:=7.2
+ PKG_VERSION:=$(subst -,_,$(PKG_SOURCE_VERSION))
+-PKG_RELEASE:=79
++PKG_RELEASE:=80
+ PKG_LICENSE:=GPL-2.0-only
+ PKG_LICENSE_FILES:=COPYING
+ 
+diff --git a/package/kernel/mac80211/patches/ath11k/999-04-wifi-ath11k-do-not-register-unchanged-regulatory-rules-again.patch b/package/kernel/mac80211/patches/ath11k/999-04-wifi-ath11k-do-not-register-unchanged-regulatory-rules-again.patch
+new file mode 100755
+index 0000000..b851a11
+--- /dev/null
++++ b/package/kernel/mac80211/patches/ath11k/999-04-wifi-ath11k-do-not-register-unchanged-regulatory-rules-again.patch
+@@ -0,0 +1,53 @@
++From: Julius Bairaktaris <julius@bairaktaris.de>
++Date: Mon, 28 Dec 2026 21:05:00 +0100
++Subject: [PATCH ath-next] wifi: ath11k: do not register unchanged regulatory
++ rules again
++
++When the country is set again after a firmware crash, the firmware
++answers with the rules the radio already has. ath11k registers them once
++more, cfg80211 then marks every DFS channel as in need of a new CAC, and
++a minute later it stops the AP on such a channel.
++
++Leave the registered rules alone when the new ones are equal.
++
++Fixes: b2beae327e03 ("ath11k: store and send country code to firmware after recovery")
++Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
++---
++--- a/drivers/net/wireless/ath/ath11k/reg.c
+++++ b/drivers/net/wireless/ath/ath11k/reg.c
++@@ -727,11 +727,21 @@ static enum wmi_vdev_type ath11k_reg_get
++ 	return WMI_VDEV_TYPE_UNSPEC;
++ }
++ 
+++static bool ath11k_reg_same_rules(const struct ieee80211_regdomain *a,
+++				  const struct ieee80211_regdomain *b)
+++{
+++	return !memcmp(a->alpha2, b->alpha2, REG_ALPHA2_LEN) &&
+++	       a->dfs_region == b->dfs_region &&
+++	       a->n_reg_rules == b->n_reg_rules &&
+++	       !memcmp(a->reg_rules, b->reg_rules,
+++		       array_size(a->n_reg_rules, sizeof(*a->reg_rules)));
+++}
+++
++ int ath11k_reg_handle_chan_list(struct ath11k_base *ab,
++ 				struct cur_regulatory_info *reg_info,
++ 				enum ieee80211_ap_reg_power power_type)
++ {
++-	struct ieee80211_regdomain *regd;
+++	struct ieee80211_regdomain *regd, *cur;
++ 	int pdev_idx;
++ 	struct ath11k *ar;
++ 	enum wmi_vdev_type vdev_type;
++@@ -808,7 +818,11 @@ int ath11k_reg_handle_chan_list(struct a
++ 	}
++ 
++ 	spin_lock_bh(&ab->base_lock);
++-	if (ab->default_regd[pdev_idx]) {
+++	cur = ab->new_regd[pdev_idx] ?: ab->default_regd[pdev_idx];
+++	if (cur && ath11k_reg_same_rules(cur, regd)) {
+++		/* cfg80211 would ask for a new CAC on every DFS channel */
+++		kfree(regd);
+++	} else if (ab->default_regd[pdev_idx]) {
++ 		/* The initial rules from FW after WMI Init is to build
++ 		 * the default regd. From then on, any rules updated for
++ 		 * the pdev could be due to user reg changes.
+-- 
+2.43.0
+
