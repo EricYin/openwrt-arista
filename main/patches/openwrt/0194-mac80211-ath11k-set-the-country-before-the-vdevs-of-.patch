@@ -1,0 +1,111 @@
+From 0f82a0544e12565f21ed28004c5a7c9a085f7410 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Wed, 30 Dec 2026 01:26:14 -0600
+Subject: [PATCH 194/195] mac80211: ath11k: set the country before the vdevs of
+ a restarted radio
+
+Julius Bairaktaris's fix for the first fault of our 0178 (B259): after a
+firmware crash the country was sent in reconfig_complete, after mac80211
+had started the vdevs, so a vdev start on a DFS channel could be refused
+("vdev start resp error status 4 (invalid regdomain)") where the
+firmware's default country has another DFS region.
+
+The inner patch is Julius's, refreshed against this tree, header and
+Signed-off-by unchanged. First published 2026-12-28:
+Link: https://lore.kernel.org/all/20261228-ath11k-country-dfs@bairaktaris.de/
+Link: https://github.com/openwrt/openwrt/pull/26161 (c369583)
+
+Tested 2026-12-29 on an Arista C-360 (IPQ8074), module swap on build
+287, with the next patch: DE ch 36/160 4 of 4 asserts clean, US ch 52/80
+3 asserts clean.
+
+Applies after 0001-0193. PKG_RELEASE 78 -> 79.
+
+Assisted-by: Claude:claude-mythos-5-2
+---
+ package/kernel/mac80211/Makefile              |  2 +-
+ ...efore-the-vdevs-of-a-restarted-radio.patch | 59 +++++++++++++++++++
+ 2 files changed, 60 insertions(+), 1 deletion(-)
+ create mode 100755 package/kernel/mac80211/patches/ath11k/999-03-wifi-ath11k-set-the-country-before-the-vdevs-of-a-restarted-radio.patch
+
+diff --git a/package/kernel/mac80211/Makefile b/package/kernel/mac80211/Makefile
+index d9ae388..d1b6df3 100644
+--- a/package/kernel/mac80211/Makefile
++++ b/package/kernel/mac80211/Makefile
+@@ -12,7 +12,7 @@ PKG_NAME:=mac80211
+ 
+ PKG_SOURCE_VERSION:=7.2
+ PKG_VERSION:=$(subst -,_,$(PKG_SOURCE_VERSION))
+-PKG_RELEASE:=78
++PKG_RELEASE:=79
+ PKG_LICENSE:=GPL-2.0-only
+ PKG_LICENSE_FILES:=COPYING
+ 
+diff --git a/package/kernel/mac80211/patches/ath11k/999-03-wifi-ath11k-set-the-country-before-the-vdevs-of-a-restarted-radio.patch b/package/kernel/mac80211/patches/ath11k/999-03-wifi-ath11k-set-the-country-before-the-vdevs-of-a-restarted-radio.patch
+new file mode 100755
+index 0000000..ca987be
+--- /dev/null
++++ b/package/kernel/mac80211/patches/ath11k/999-03-wifi-ath11k-set-the-country-before-the-vdevs-of-a-restarted-radio.patch
+@@ -0,0 +1,59 @@
++From: Julius Bairaktaris <julius@bairaktaris.de>
++Date: Mon, 28 Dec 2026 21:05:00 +0100
++Subject: [PATCH ath-next] wifi: ath11k: set the country before the vdevs of
++ a restarted radio
++
++A vdev start names the DFS region of the country that was set. On a DFS
++channel the firmware refuses it when its own country has another one.
++After a crash the firmware runs with its default country until
++ath11k_mac_op_reconfig_complete() sends the one that was set, which is
++after mac80211 has started the vdevs. The AP stays off the air:
++
++  ath11k c000000.wifi: vdev start resp error status 4 (invalid regdomain)
++
++Send the country when the radio starts again, before its channel list.
++
++Fixes: d5c65159f289 ("ath11k: driver for Qualcomm IEEE 802.11ax devices")
++Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
++---
++--- a/drivers/net/wireless/ath/ath11k/mac.c
+++++ b/drivers/net/wireless/ath/ath11k/mac.c
++@@ -6817,6 +6817,17 @@ static int ath11k_mac_op_start(struct ie
++ 
++ 	/* TODO: Do we need to enable ANI? */
++ 
+++	/* A vdev start names the DFS region, which has to be the firmware's. */
+++	if (ar->state == ATH11K_STATE_RESTARTED &&
+++	    !ab->hw_params.current_cc_support && ar->alpha2[0]) {
+++		struct wmi_init_country_params param = { .flags = ALPHA_IS_SET };
+++
+++		memcpy(&param.cc_info.alpha2, ar->alpha2, 2);
+++		ret = ath11k_wmi_send_init_country_cmd(ar, param);
+++		if (ret)
+++			goto err;
+++	}
+++
++ 	ath11k_reg_update_chan_list(ar, false);
++ 
++ 	ar->num_started_vdevs = 0;
++@@ -9572,17 +9583,9 @@ ath11k_mac_op_reconfig_complete(struct i
++ 			    ar->pdev->pdev_id);
++ 		ieee80211_wake_queues(ar->hw);
++ 
++-		if (ar->alpha2[0] != 0 && ar->alpha2[1] != 0) {
++-			if (ar->ab->hw_params.current_cc_support) {
++-				ath11k_reg_set_cc(ar);
++-			} else {
++-				struct wmi_init_country_params param = {};
++-
++-				param.flags = ALPHA_IS_SET;
++-				memcpy(&param.cc_info.alpha2, ar->alpha2, 2);
++-				ath11k_wmi_send_init_country_cmd(ar, param);
++-			}
++-		}
+++		if (ar->ab->hw_params.current_cc_support &&
+++		    ar->alpha2[0] != 0 && ar->alpha2[1] != 0)
+++			ath11k_reg_set_cc(ar);
++ 
++ 		if (ab->is_reset) {
++ 			recovery_count = atomic_inc_return(&ab->recovery_count);
+-- 
+2.43.0
+
